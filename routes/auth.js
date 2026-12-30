@@ -7,8 +7,15 @@ const Cliente = require('../models/Cliente');
 
 const router = express.Router();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'gts_app_secret';
 const DEFAULT_EMPRESA_ID = process.env.GTS_EMPRESA_ID || 'emp_6a3b2a1cb00cb256dd7edf82';
+
+function getJwtSecret() {
+  const secret =
+    process.env.JWT_SECRET ||
+    process.env.APP_JWT_SECRET ||
+    'gts_conect_secret_key_2026';
+  return String(secret).trim();
+}
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || 'smtp.gmail.com',
@@ -143,7 +150,7 @@ router.post('/login', async (req, res) => {
 
     const token = jwt.sign(
       { clienteId: cliente._id, empresaId: cliente.empresaId, tipo: 'cliente_app' },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '30d' }
     );
 
