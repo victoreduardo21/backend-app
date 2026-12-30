@@ -6,7 +6,7 @@ require('dotenv').config();
 
 const authRoutes = require('./routes/auth');
 const projetosRoutes = require('./routes/projetos');
-const appTarefasRoutes = require('./routes/tarefa');
+const appTarefasRoutes = require('./routes/Tarefa');
 const appAvisosRoutes = require('./routes/appAvisos');
 const criarRouterAppFinanceiro = require('./routes/Financeiro');
 
