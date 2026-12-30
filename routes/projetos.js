@@ -3,23 +3,55 @@ const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'gts_app_secret';
+
+function getJwtSecrets() {
+  return Array.from(
+    new Set(
+      [
+        process.env.JWT_SECRET,
+        process.env.APP_JWT_SECRET,
+        'gts_conect_secret_key_2026',
+        'gts_app_secret',
+      ]
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+}
 
 function autenticarClienteApp(req, res, next) {
   const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
   if (!token) {
     return res.status(401).json({ erro: 'Token não informado.' });
   }
 
-  jwt.verify(token, JWT_SECRET, (err, payload) => {
-    if (err || payload?.tipo !== 'cliente_app' || !payload?.clienteId) {
-      return res.status(403).json({ erro: 'Sessão inválida para o app do cliente.' });
+  const secrets = getJwtSecrets();
+  let payload = null;
+  for (const secret of secrets) {
+    try {
+      payload = jwt.verify(token, secret);
+      break;
+    } catch {
+      // tenta o próximo segredo
     }
-    req.clienteAuth = payload;
-    next();
-  });
+  }
+
+  const clienteObj = payload?.cliente && typeof payload.cliente === 'object' ? payload.cliente : payload;
+  const clienteId = clienteObj?.clienteId || clienteObj?._id || clienteObj?.id || payload?.sub;
+
+  if (!payload || !clienteId) {
+    return res.status(403).json({ erro: 'Sessão inválida para o app do cliente.' });
+  }
+
+  req.clienteAuth = {
+    ...payload,
+    clienteId: String(clienteId),
+    empresaId: clienteObj?.empresaId || payload?.empresaId || '',
+    nome: clienteObj?.nome || payload?.nome || '',
+  };
+  next();
 }
 
 function escaparRegex(texto) {
@@ -57,7 +89,6 @@ router.get('/', async (req, res) => {
     const clienteIdStr = String(clienteId || '').trim();
     const filtroCliente = montarFiltroCliente(clienteIdStr);
 
-    // Lista coleções sem usar $in dentro do filtro (evita erro do Atlas)
     const colecoes = await db.listCollections().toArray();
     const nomes = colecoes.map((c) => c.name);
     const nomeColecao = nomes.includes('projetos')
@@ -69,7 +100,6 @@ router.get('/', async (req, res) => {
     const sortSpec = { dataAtualizacao: -1, dataCriacao: -1, _id: -1 };
     const colProjetos = db.collection(nomeColecao);
 
-    // 1. Tentativa estrita por empresaId + clienteId
     let docs = await colProjetos
       .find({ empresaId: empresaIdStr, ...filtroCliente })
       .sort(sortSpec)
@@ -77,13 +107,11 @@ router.get('/', async (req, res) => {
 
     let modoBusca = 'empresaId+clienteId';
 
-    // 2. Fallback por clienteId (resolve divergência entre 'gts-conect' e 'emp_...')
     if (docs.length === 0) {
       docs = await colProjetos.find(filtroCliente).sort(sortSpec).toArray();
       if (docs.length > 0) modoBusca = 'clienteId_fallback';
     }
 
-    // 3. Fallback por nome do cliente (token ou documento em clientes)
     let nomeReferencia = nome ? String(nome).trim() : '';
     if (docs.length === 0 && !nomeReferencia && nomes.includes('clientes')) {
       const filtroDocCliente = mongoose.Types.ObjectId.isValid(clienteIdStr)
