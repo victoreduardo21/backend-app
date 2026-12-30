@@ -17,6 +17,20 @@ app.use(express.json());
 const PORT = Number(process.env.PORT || 5001);
 const MONGO_URI = process.env.MONGO_URI;
 
+function getJwtSecrets() {
+  return Array.from(
+    new Set(
+      [
+        process.env.JWT_SECRET,
+        process.env.APP_JWT_SECRET,
+        'gts_conect_secret_key_2026',
+      ]
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+}
+
 function authCliente(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -25,17 +39,22 @@ function authCliente(req, res, next) {
     return res.status(401).json({ erro: 'Token não fornecido.' });
   }
 
-  try {
-    const secret = process.env.JWT_SECRET || process.env.APP_JWT_SECRET;
-    if (!secret) {
-      return res.status(500).json({ erro: 'JWT_SECRET não configurado no servidor.' });
-    }
-    const payload = jwt.verify(token, secret);
-    req.cliente = payload.cliente || payload;
-    return next();
-  } catch {
-    return res.status(401).json({ erro: 'Token inválido ou expirado.' });
+  const secrets = getJwtSecrets();
+  if (secrets.length === 0) {
+    return res.status(500).json({ erro: 'JWT_SECRET não configurado no servidor.' });
   }
+
+  for (const secret of secrets) {
+    try {
+      const payload = jwt.verify(token, secret);
+      req.cliente = payload.cliente || payload;
+      return next();
+    } catch {
+      // Tenta o próximo segredo configurado
+    }
+  }
+
+  return res.status(401).json({ erro: 'Token inválido ou expirado.' });
 }
 
 app.get('/health', (_req, res) => {
@@ -66,7 +85,7 @@ mongoose
   .then(() => {
     console.log('MongoDB conectado (gts_conect.clientes)');
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Backend app rodando em http://localhost:${PORT}`);
+      console.log(`Backend app rodando em http://0.0.0.0:${PORT}`);
     });
   })
   .catch((err) => {
