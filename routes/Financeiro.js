@@ -59,6 +59,18 @@ function pertenceAoCliente(docClienteId, docClienteNome, cliente) {
   return false;
 }
 
+function pertenceEmpresa(docEmpresaId, empresasValidas) {
+  if (!empresasValidas || empresasValidas.length === 0) return true;
+  if (!docEmpresaId) return true;
+
+  const valorDoc =
+    typeof docEmpresaId === 'object' && docEmpresaId._id
+      ? String(docEmpresaId._id).trim()
+      : String(docEmpresaId).trim();
+
+  return empresasValidas.includes(valorDoc);
+}
+
 function formatBRL(valor) {
   return Number(valor || 0).toLocaleString('pt-BR', {
     style: 'currency',
@@ -86,7 +98,7 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
 
       const rawCliente = req.cliente || {};
       const tokenId = rawCliente._id || rawCliente.clienteId || rawCliente.id || null;
-      const tokenEmail = rawCliente.email || null;
+      const tokenEmail = rawCliente.email ? String(rawCliente.email).trim().toLowerCase() : null;
 
       // Completa os dados do cliente consultando a collection `clientes`
       let clienteDoc = null;
@@ -96,7 +108,9 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
         });
       }
       if (!clienteDoc && tokenEmail) {
-        clienteDoc = await db.collection('clientes').findOne({ email: tokenEmail });
+        clienteDoc = await db.collection('clientes').findOne({
+          email: { $regex: `^${tokenEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
+        });
       }
 
       const cliente = {
@@ -107,17 +121,24 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
 
       const anoFiltro = parseInt(req.query.ano, 10) || new Date().getFullYear();
 
-      // Busca sem travar caso empresaId venha com tipo diferente ou ausente no token
-      const filtroEmpresa = cliente.empresaId ? { empresaId: String(cliente.empresaId) } : {};
+      const empresasValidas = Array.from(
+        new Set(
+          [cliente.empresaId, process.env.GTS_EMPRESA_ID]
+            .filter(Boolean)
+            .map((v) => String(v).trim())
+        )
+      );
 
       const [projetosBrutos, recibosPagos, mensalidadesBrutas] = await Promise.all([
-        db.collection('projetos').find(filtroEmpresa).toArray(),
-        db.collection('recibos').find(filtroEmpresa).toArray(),
-        db.collection('mensalidades').find(filtroEmpresa).toArray(),
+        db.collection('projetos').find({}).toArray(),
+        db.collection('recibos').find({}).toArray(),
+        db.collection('mensalidades').find({}).toArray(),
       ]);
 
-      const projetos = projetosBrutos.filter((proj) =>
-        pertenceAoCliente(proj.clienteId, proj.clienteNome, cliente)
+      const projetos = projetosBrutos.filter(
+        (proj) =>
+          pertenceEmpresa(proj.empresaId, empresasValidas) &&
+          pertenceAoCliente(proj.clienteId, proj.clienteNome, cliente)
       );
       const projetoIdsSet = new Set(projetos.map((p) => String(p._id)));
 
@@ -207,8 +228,9 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
       // 2. Mensalidades recorrentes do cliente
       const mensalidadesCliente = mensalidadesBrutas.filter(
         (m) =>
-          pertenceAoCliente(m.clienteId, m.clienteNome, cliente) ||
-          (m.projetoId && projetoIdsSet.has(String(m.projetoId)))
+          pertenceEmpresa(m.empresaId, empresasValidas) &&
+          (pertenceAoCliente(m.clienteId, m.clienteNome, cliente) ||
+            (m.projetoId && projetoIdsSet.has(String(m.projetoId))))
       );
 
       mensalidadesCliente.forEach((m) => {
@@ -247,9 +269,10 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
       const recibosCliente = recibosPagos
         .filter(
           (r) =>
-            pertenceAoCliente(r.clienteId, r.clienteNome, cliente) ||
-            (r.parcelaId && invoiceIdsSet.has(String(r.parcelaId))) ||
-            (r.projetoId && projetoIdsSet.has(String(r.projetoId)))
+            pertenceEmpresa(r.empresaId, empresasValidas) &&
+            (pertenceAoCliente(r.clienteId, r.clienteNome, cliente) ||
+              (r.parcelaId && invoiceIdsSet.has(String(r.parcelaId))) ||
+              (r.projetoId && projetoIdsSet.has(String(r.projetoId))))
         )
         .map((r) => ({
           id: String(r._id),
@@ -267,6 +290,7 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
 
       console.log('[APP FINANCEIRO]', {
         cliente,
+        empresasValidas,
         totalProjetosBanco: projetosBrutos.length,
         projetosDoCliente: projetos.length,
         mensalidadesDoCliente: mensalidadesCliente.length,
@@ -311,7 +335,7 @@ function criarRouterAppFinanceiro({ authCliente } = {}) {
       const { mensalidadeId, motivo } = req.body || {};
 
       await db.collection('solicitacoes_cancelamento').insertOne({
-        empresaId: cliente.empresaId || null,
+        empresaId: cliente.empresaId || process.env.GTS_EMPRESA_ID || null,
         clienteId: cliente._id ? String(cliente._id) : null,
         clienteNome: cliente.nome || null,
         mensalidadeId: mensalidadeId || null,
